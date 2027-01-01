@@ -45,6 +45,18 @@ def test_health(client):
     assert response.json()["status"] == "ok"
 
 
+def test_interrupted_transcription_jobs_are_reset_for_retry(client, video_file):
+    project_id = upload(client, video_file).json()["id"]
+    with api.connect() as db:
+        db.execute("UPDATE projects SET status='processing', progress=48, stage='Transcribing' WHERE id=?", (project_id,))
+        db.commit()
+    api.recover_interrupted_jobs()
+    project = client.get(f"/api/projects/{project_id}").json()
+    assert project["status"] == "uploaded"
+    assert project["progress"] == 0
+    assert project["stage"] == "Ready to retry transcription"
+
+
 def test_backend_root_points_to_frontend(client):
     response = client.get("/")
     assert response.status_code == 200

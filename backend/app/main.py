@@ -36,9 +36,19 @@ DEFAULT_STYLE = {"font_size": 30, "font_color": "#FFFFFF", "highlight_color": "#
 DB_LOCK = threading.RLock()
 JOB_LOCK = threading.Lock()
 
+def recover_interrupted_jobs():
+    with DB_LOCK, connect() as db:
+        db.execute("""UPDATE projects SET status='uploaded', progress=0,
+            stage='Ready to retry transcription', error=NULL, updated_at=?
+            WHERE status IN ('queued','processing')
+               OR (status='failed' AND error LIKE 'The local transcription worker handles one video at a time%')""", (now(),))
+        db.commit()
+
+
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+    recover_interrupted_jobs()
     yield
 
 app = FastAPI(title="Captionverse API", version="0.2.0", description="Local-first Telugu subtitle creation platform", lifespan=lifespan)
@@ -395,10 +405,9 @@ def set_job(project_id, status, progress, stage, error=None, captions=None):
 def do_transcribe(project_id):
     acquired = False
     try:
-        acquired = JOB_LOCK.acquire(blocking=False)
-        if not acquired:
-            set_job(project_id, "failed", 0, "Another transcription is running", "The local transcription worker handles one video at a time. Try again shortly.")
-            return
+        set_job(project_id, "queued", 2, "Waiting for the local transcription worker")
+        JOB_LOCK.acquire()
+        acquired = True
         item = get_project(project_id)
         set_job(project_id, "processing", 8, "Extracting audio")
         with tempfile.TemporaryDirectory(prefix="captionverse-") as temp:
