@@ -1,4 +1,4 @@
-﻿# Captionverse
+# Captionverse
 
 **A Universe Beyond Words.** Captionverse is a local-first, Telugu-first video captioning application.
 
@@ -39,7 +39,7 @@ uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 
 If the virtual environment already exists, skip `py -m venv .venv`. If PowerShell says `ffmpeg` is not found, add your FFmpeg `bin` folder to `PATH` before starting Uvicorn.
 
-Backend API: http://127.0.0.1:8000  
+Backend API: http://127.0.0.1:8000
 Interactive API docs: http://127.0.0.1:8000/docs
 
 **Terminal 2 — frontend:**
