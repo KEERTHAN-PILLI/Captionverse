@@ -62,6 +62,9 @@ def test_upload_caption_edit_export_and_delete(client, video_file):
     assert project["language"] == "en"
     assert project["width"] == 320
     assert client.get(project["media_url"]).status_code == 200
+    thumbnail = client.get(f"/api/projects/{project['id']}/thumbnail")
+    assert thumbnail.status_code == 200 and thumbnail.headers["content-type"] == "image/jpeg"
+    assert thumbnail.content[:2] == b"\xff\xd8"
 
     saved = client.put(f"/api/projects/{project['id']}/captions", json={
         "captions": [{"id": "one", "start": 0.2, "end": 1.2, "text": "Hello world"}]
@@ -126,14 +129,15 @@ def test_caption_style_is_validated_and_used_for_render(client, video_file):
     rendered = client.post(f"/api/projects/{project_id}/render")
     assert rendered.status_code == 200 and rendered.content[4:8] == b"ftyp"
     video_stream = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height",
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,width,height",
          "-of", "csv=p=0", "pipe:0"], input=rendered.content, capture_output=True, check=True, timeout=30,
     ).stdout.decode().strip()
     audio_stream = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
          "-of", "csv=p=0", "pipe:0"], input=rendered.content, capture_output=True, check=True, timeout=30,
     ).stdout.decode().strip()
-    assert video_stream.startswith("h264,") and audio_stream == "aac"
+    assert video_stream.startswith("h264,Constrained Baseline,320,180")
+    assert audio_stream == "aac"
 
 
 def test_project_duplicate_keeps_shared_media_until_last_copy_is_deleted(client, video_file):

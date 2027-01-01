@@ -240,6 +240,7 @@ def delete_project(project_id: str):
         db.execute("DELETE FROM projects WHERE id=?", (project_id,))
         still_referenced = db.execute("SELECT 1 FROM projects WHERE file_path=? LIMIT 1", (item["file_path"],)).fetchone()
         db.commit()
+    (STORE / "thumbnails" / f"{project_id}.jpg").unlink(missing_ok=True)
     if not still_referenced:
         Path(item["file_path"]).unlink(missing_ok=True)
     return Response(status_code=204)
@@ -263,6 +264,35 @@ def media(project_id: str):
     if not path.is_relative_to(UPLOADS.resolve()) or not path.is_file():
         raise HTTPException(404, "Video file not found")
     return FileResponse(path, media_type=item["mime_type"], filename=item["original_name"], content_disposition_type="inline", headers={"Accept-Ranges": "bytes"})
+
+@app.get("/api/projects/{project_id}/thumbnail")
+def project_thumbnail(project_id: str):
+    item = get_project(project_id)
+    source = Path(item["file_path"]).resolve()
+    if not source.is_relative_to(UPLOADS.resolve()) or not source.is_file():
+        raise HTTPException(404, "Video file not found")
+    thumbnail_dir = STORE / "thumbnails"
+    thumbnail_dir.mkdir(parents=True, exist_ok=True)
+    thumbnail = thumbnail_dir / f"{project_id}.jpg"
+    if not thumbnail.is_file():
+        stamp = min(1.0, max(0.0, float(item["duration"]) * 0.1))
+        temporary = thumbnail_dir / f"{uuid.uuid4().hex}.jpg"
+        try:
+            result = subprocess.run(
+                [executable("ffmpeg"), "-nostdin", "-y", "-ss", str(stamp), "-i", str(source),
+                 "-frames:v", "1", "-an", "-vf", "scale='min(640,iw)':-2", "-q:v", "3", str(temporary)],
+                capture_output=True, text=True, timeout=60,
+            )
+            if result.returncode != 0 or not temporary.is_file():
+                raise HTTPException(422, "Could not create a preview image from this video.")
+            temporary.replace(thumbnail)
+        except subprocess.TimeoutExpired as exc:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(504, "Video preview generation timed out.") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+    return FileResponse(thumbnail, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
 
 @app.put("/api/projects/{project_id}/captions")
 def save_captions(project_id: str, body: CaptionUpdate):
@@ -519,8 +549,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             filter_path = str(subtitle_file.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             result = subprocess.run(
                 [executable("ffmpeg"), "-nostdin", "-y", "-i", item["file_path"], "-vf", f"subtitles=filename='{filter_path}'",
-                 "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-                 "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(output)],
+                 "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1", "-pix_fmt", "yuv420p",
+                 "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-profile:a", "aac_low",
+                 "-b:a", "160k", "-movflags", "+faststart", str(output)],
                 capture_output=True, text=True, timeout=8 * 60 * 60,
             )
             if result.returncode != 0:
