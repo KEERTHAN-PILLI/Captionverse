@@ -32,3 +32,5 @@ Run tests from the repository root:
 ```powershell
 .\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
+
+Transcription uses one CPU worker, caches the Whisper model while the backend is running, and reports a live remaining-time estimate after speech processing begins. The estimate is based on measured progress and may change as the clip is analyzed.

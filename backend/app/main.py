@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid
 from contextlib import asynccontextmanager
@@ -57,7 +58,7 @@ def get_whisper_model():
 def recover_interrupted_jobs():
     with DB_LOCK, connect() as db:
         db.execute("""UPDATE projects SET status='uploaded', progress=0,
-            stage='Ready to retry transcription', error=NULL, updated_at=?
+            stage='Ready to retry transcription', error=NULL, eta_seconds=NULL, updated_at=?
             WHERE status IN ('queued','processing')
                OR (status='failed' AND error LIKE 'The local transcription worker handles one video at a time%')""", (now(),))
         db.commit()
@@ -106,11 +107,13 @@ def init_db():
             language TEXT NOT NULL DEFAULT 'te', mode TEXT NOT NULL DEFAULT 'native',
             status TEXT NOT NULL DEFAULT 'uploaded', progress INTEGER NOT NULL DEFAULT 0,
             stage TEXT NOT NULL DEFAULT 'Ready to transcribe', error TEXT,
-            captions TEXT NOT NULL DEFAULT '[]', style TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            captions TEXT NOT NULL DEFAULT '[]', style TEXT NOT NULL DEFAULT '{}', eta_seconds INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         )""")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)").fetchall()}
         if "style" not in columns:
             db.execute("ALTER TABLE projects ADD COLUMN style TEXT NOT NULL DEFAULT '{}' ")
+        if "eta_seconds" not in columns:
+            db.execute("ALTER TABLE projects ADD COLUMN eta_seconds INTEGER")
         db.commit()
 
 
@@ -411,12 +414,12 @@ def align_script_file(project_id: str, script_file: UploadFile = File(...)):
     return {"script": script, **result}
 
 
-def set_job(project_id, status, progress, stage, error=None, captions=None):
+def set_job(project_id, status, progress, stage, error=None, captions=None, eta_seconds=None):
     with DB_LOCK, connect() as db:
         if captions is None:
-            db.execute("UPDATE projects SET status=?,progress=?,stage=?,error=?,updated_at=? WHERE id=?", (status, progress, stage, error, now(), project_id))
+            db.execute("UPDATE projects SET status=?,progress=?,stage=?,error=?,eta_seconds=?,updated_at=? WHERE id=?", (status, progress, stage, error, eta_seconds, now(), project_id))
         else:
-            db.execute("UPDATE projects SET status=?,progress=?,stage=?,error=?,captions=?,updated_at=? WHERE id=?", (status, progress, stage, error, json.dumps(captions, ensure_ascii=False), now(), project_id))
+            db.execute("UPDATE projects SET status=?,progress=?,stage=?,error=?,captions=?,eta_seconds=?,updated_at=? WHERE id=?", (status, progress, stage, error, json.dumps(captions, ensure_ascii=False), eta_seconds, now(), project_id))
         db.commit()
 
 
@@ -448,11 +451,16 @@ def do_transcribe(project_id):
             beam_size = max(1, min(5, int(os.getenv("WHISPER_BEAM_SIZE", "1"))))
             segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=beam_size, **options)
             captions = []
+            transcription_started = time.monotonic()
             last_progress = 38
+            processed_audio = 0.0
             for segment in segments:
-                progress = min(96, 38 + int(58 * min(float(segment.end), item["duration"]) / max(item["duration"], .1)))
+                processed_audio = max(processed_audio, min(float(segment.end), item["duration"]))
+                progress = min(96, 38 + int(58 * processed_audio / max(item["duration"], .1)))
                 if progress > last_progress:
-                    set_job(project_id, "processing", progress, f"Transcribing speech ? {progress}%")
+                    elapsed = time.monotonic() - transcription_started
+                    eta_seconds = round(elapsed * max(0.0, item["duration"] - processed_audio) / max(processed_audio, .1))
+                    set_job(project_id, "processing", progress, f"Transcribing speech ? {progress}%", eta_seconds=eta_seconds)
                     last_progress = progress
                 words = list(segment.words or [])
                 group = []
