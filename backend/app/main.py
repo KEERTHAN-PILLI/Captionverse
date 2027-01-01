@@ -146,6 +146,10 @@ def health():
         transcription = "not_installed"
     return {"status": "ok", "service": "captionverse-api", "version": "0.2.0", "transcription": transcription}
 
+@app.get("/")
+def root():
+    return {"service": "Captionverse API", "status": "ok", "website": "http://127.0.0.1:5173", "api_docs": "/docs", "health": "/api/health"}
+
 @app.get("/api/projects")
 def projects():
     with DB_LOCK, connect() as db:

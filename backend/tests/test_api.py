@@ -45,6 +45,12 @@ def test_health(client):
     assert response.json()["status"] == "ok"
 
 
+def test_backend_root_points_to_frontend(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.json()["website"] == "http://127.0.0.1:5173"
+
+
 def test_roman_telugu_normalization():
     assert api.romanize_telugu("హాయ్ ఎలా ఉన్నావు? తిన్నావా? ఏం చేస్తున్నావ్? English") == "Hi ela unnavu? tinnava? em chestunnav? English"
 
