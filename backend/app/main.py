@@ -1,4 +1,5 @@
 import difflib
+from io import BytesIO
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import unicodedata
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -27,6 +29,7 @@ UPLOADS = STORE / "uploads"
 DB_PATH = STORE / "captionverse.sqlite3"
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
 ALLOWED = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+DEFAULT_STYLE = {"font_size": 30, "font_color": "#FFFFFF", "background_opacity": 72, "position": "bottom", "bold": True}
 DB_LOCK = threading.RLock()
 JOB_LOCK = threading.Lock()
 
@@ -42,6 +45,7 @@ class ProjectUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=160)
     language: Optional[str] = None
     mode: Optional[str] = None
+    style: Optional[dict] = None
 
 class CaptionUpdate(BaseModel):
     captions: list[dict]
@@ -71,14 +75,18 @@ def init_db():
             language TEXT NOT NULL DEFAULT 'te', mode TEXT NOT NULL DEFAULT 'native',
             status TEXT NOT NULL DEFAULT 'uploaded', progress INTEGER NOT NULL DEFAULT 0,
             stage TEXT NOT NULL DEFAULT 'Ready to transcribe', error TEXT,
-            captions TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            captions TEXT NOT NULL DEFAULT '[]', style TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         )""")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)").fetchall()}
+        if "style" not in columns:
+            db.execute("ALTER TABLE projects ADD COLUMN style TEXT NOT NULL DEFAULT '{}' ")
         db.commit()
 
 
 def row_project(row):
     data = dict(row)
     data["captions"] = json.loads(data["captions"])
+    data["style"] = {**DEFAULT_STYLE, **json.loads(data.get("style") or "{}")}
     data["media_url"] = f"/api/projects/{data['id']}/media"
     return data
 
@@ -96,6 +104,19 @@ def executable(name):
     if not found:
         raise RuntimeError(f"{name} is required. Install FFmpeg and add it to PATH.")
     return found
+
+
+def romanize_telugu(text):
+    from indic_transliteration import sanscript
+    from indic_transliteration.sanscript import transliterate
+
+    def romanize(match):
+        value = transliterate(match.group(0), sanscript.TELUGU, sanscript.ITRANS).lower()
+        value = "".join(char for char in unicodedata.normalize("NFKD", value) if not unicodedata.combining(char))
+        value = re.sub(r"\belaa\b", "ela", value)
+        return re.sub(r"\bhay\b", "Hi", value)
+
+    return re.sub(r"[\u0c00-\u0c7f]+", romanize, text)
 
 
 def probe(path):
@@ -182,6 +203,21 @@ def update_project(project_id: str, patch: ProjectUpdate):
         raise HTTPException(422, "Unsupported language.")
     if "mode" in changes and changes["mode"] not in {"native", "roman", "english"}:
         raise HTTPException(422, "Unsupported subtitle mode.")
+    if "style" in changes:
+        style = {**get_project(project_id)["style"], **changes["style"]}
+        try:
+            size = int(style.get("font_size", 30))
+            opacity = int(style.get("background_opacity", 72))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, "Caption font size and background opacity must be numbers.") from exc
+        if not 18 <= size <= 72 or not re.fullmatch(r"#[0-9a-fA-F]{6}", str(style.get("font_color", ""))):
+            raise HTTPException(422, "Caption font size or color is invalid.")
+        if style.get("position") not in {"top", "middle", "bottom"} or not 0 <= opacity <= 100:
+            raise HTTPException(422, "Caption position or background opacity is invalid.")
+        style["font_size"] = size
+        style["background_opacity"] = opacity
+        style["bold"] = bool(style.get("bold", True))
+        changes["style"] = json.dumps(style)
     fields = ",".join(f"{key}=?" for key in changes)
     with DB_LOCK, connect() as db:
         db.execute(f"UPDATE projects SET {fields}, updated_at=? WHERE id=?", (*changes.values(), now(), project_id))
@@ -193,9 +229,23 @@ def delete_project(project_id: str):
     item = get_project(project_id)
     with DB_LOCK, connect() as db:
         db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        still_referenced = db.execute("SELECT 1 FROM projects WHERE file_path=? LIMIT 1", (item["file_path"],)).fetchone()
         db.commit()
-    Path(item["file_path"]).unlink(missing_ok=True)
+    if not still_referenced:
+        Path(item["file_path"]).unlink(missing_ok=True)
     return Response(status_code=204)
+
+@app.post("/api/projects/{project_id}/duplicate", status_code=201)
+def duplicate_project(project_id: str):
+    item = get_project(project_id)
+    duplicate_id = uuid.uuid4().hex
+    stamp = now()
+    captions = json.dumps(item["captions"], ensure_ascii=False)
+    with DB_LOCK, connect() as db:
+        db.execute("""INSERT INTO projects(id,name,original_name,file_path,mime_type,size_bytes,duration,width,height,language,mode,status,progress,stage,captions,style,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (duplicate_id, (item["name"] + " copy")[:160], item["original_name"], item["file_path"], item["mime_type"], item["size_bytes"], item["duration"], item["width"], item["height"], item["language"], item["mode"], "completed" if item["captions"] else "uploaded", 100 if item["captions"] else 0, "Copied project" if item["captions"] else "Ready to transcribe", captions, json.dumps(item["style"]), stamp, stamp))
+        db.commit()
+    return get_project(duplicate_id)
 
 @app.get("/api/projects/{project_id}/media")
 def media(project_id: str):
@@ -269,6 +319,27 @@ def align_script(project_id: str, body: ScriptAlignment):
     return {"project": item, "alignment": {"matched_count": len(matched), "script_word_count": len(script_words), "audio_word_count": len(observed), "unmatched_script": unmatched_script[:100], "unmatched_audio": unmatched_audio[:100], "matched": matched[:200]}}
 
 
+@app.post("/api/projects/{project_id}/align-script/file")
+def align_script_file(project_id: str, script_file: UploadFile = File(...)):
+    get_project(project_id)
+    extension = Path(script_file.filename or "").suffix.lower()
+    if extension not in {".txt", ".srt", ".vtt", ".docx"}:
+        raise HTTPException(415, "Upload a TXT, SRT, VTT, or DOCX script.")
+    data = script_file.file.read(2 * 1024 * 1024 + 1)
+    if len(data) > 2 * 1024 * 1024:
+        raise HTTPException(413, "Script files are limited to 2 MB.")
+    try:
+        if extension == ".docx":
+            from docx import Document
+            script = "\n".join(paragraph.text for paragraph in Document(BytesIO(data)).paragraphs)
+        else:
+            script = data.decode("utf-8-sig")
+    except Exception as exc:
+        raise HTTPException(422, "Could not read this script file.") from exc
+    result = align_script(project_id, ScriptAlignment(script=script))
+    return {"script": script, **result}
+
+
 def set_job(project_id, status, progress, stage, error=None, captions=None):
     with DB_LOCK, connect() as db:
         if captions is None:
@@ -332,10 +403,10 @@ def do_transcribe(project_id):
                     captions.append({"id": uuid.uuid4().hex[:10], "start": max(0, float(segment.start)), "end": min(item["duration"], float(segment.end)), "text": segment.text.strip(), "confidence": None, "speaker": None, "words": []})
             if item["mode"] == "roman" and info.language == "te":
                 try:
-                    from indic_transliteration import sanscript
-                    from indic_transliteration.sanscript import transliterate
                     for caption in captions:
-                        caption["text"] = transliterate(caption["text"], sanscript.TELUGU, sanscript.ITRANS)
+                        caption["text"] = romanize_telugu(caption["text"])
+                        for word in caption["words"]:
+                            word["text"] = romanize_telugu(word["text"])
                 except ImportError as exc:
                     raise RuntimeError("Roman Telugu support is not installed. Run: pip install -r backend/requirements.txt") from exc
             set_job(project_id, "completed", 100, f"Complete · detected {info.language.upper()}", captions=captions)
@@ -382,10 +453,39 @@ def render_video(project_id: str):
     export_dir.mkdir(parents=True, exist_ok=True)
     output = export_dir / f"{uuid.uuid4().hex}.mp4"
     try:
-        srt = export_captions(project_id, "srt").body.decode("utf-8")
+        style = {**DEFAULT_STYLE, **item.get("style", {})}
+        color = str(style["font_color"]).lstrip("#")
+        ass_color = f"&H00{color[4:6]}{color[2:4]}{color[0:2]}"
+        back_alpha = round((100 - int(style["background_opacity"])) * 2.55)
+        back_color = f"&H{back_alpha:02X}1F0B0D"
+        alignment = {"bottom": 2, "middle": 5, "top": 8}[style["position"]]
         with tempfile.TemporaryDirectory(prefix="captionverse-render-") as temp:
-            subtitle_file = Path(temp) / "captions.srt"
-            subtitle_file.write_text(srt, encoding="utf-8-sig")
+            subtitle_file = Path(temp) / "captions.ass"
+            header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {item.get('width') or 1920}
+PlayResY: {item.get('height') or 1080}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,{int(style['font_size'])},{ass_color},&H000000FF,&HCC000000,{back_color},{-1 if style['bold'] else 0},0,0,0,100,100,0,0,3,1,0,{alignment},40,40,35,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+            def ass_time(seconds):
+                centiseconds = max(0, round(seconds * 100))
+                hours, centiseconds = divmod(centiseconds, 360000)
+                minutes, centiseconds = divmod(centiseconds, 6000)
+                whole, centiseconds = divmod(centiseconds, 100)
+                return f"{hours}:{minutes:02}:{whole:02}.{centiseconds:02}"
+            dialogue = []
+            for caption in item["captions"]:
+                text = caption["text"].replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+                dialogue.append(f"Dialogue: 0,{ass_time(caption['start'])},{ass_time(caption['end'])},Default,,0,0,0,,{text}")
+            subtitle_file.write_text(header + "\n".join(dialogue) + "\n", encoding="utf-8-sig")
             # Escape for FFmpeg's filter parser, then pass as an argv item (never through a shell).
             filter_path = str(subtitle_file.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             result = subprocess.run(

@@ -1,6 +1,6 @@
 # Captionverse
 
-**A Universe Beyond Words.** Captionverse is a local-first, Telugu-first video captioning platform. The current MVP includes a landing page and project dashboard, secure local video upload and validation, CPU transcription with Faster Whisper, timed caption editing, script matching, video preview, subtitle downloads, and FFmpeg caption rendering.
+**A Universe Beyond Words.** Captionverse is a local-first, Telugu-first video captioning platform. The current MVP includes a landing page and project dashboard, secure local video upload and validation, CPU transcription with Faster Whisper, timed caption editing, script matching, customizable caption styling, video preview, subtitle downloads, and FFmpeg caption rendering.
 
 ## Stack
 - Frontend: React, Vite, Lucide
@@ -24,7 +24,7 @@ Copy-Item .env.example .env
 $env:PATH = "C:\ffmpeg\bin;$env:PATH"
 uvicorn app.main:app --app-dir backend --reload
 ```
-API: http://127.0.0.1:8000 · OpenAPI: http://127.0.0.1:8000/docs
+API: http://127.0.0.1:8000 Â· OpenAPI: http://127.0.0.1:8000/docs
 
 Frontend, in another terminal:
 ```powershell
@@ -42,12 +42,12 @@ On the first transcription, Faster Whisper downloads the selected model (default
 - Faster Whisper local speech recognition, automatic language detection, Telugu, English, Telugu to English, and Roman Telugu output.
 - Word timestamps grouped into readable caption segments; confidence scores where available.
 - Video playback with live caption preview, timeline navigation, text and start/end timing edits, add/delete captions, and save.
-- Paste or load TXT/SRT/VTT scripts, align matching words to spoken timestamps, inspect unmatched script/audio words, and optionally apply only matched corrections.
+- Paste or load TXT/SRT/VTT/DOCX scripts, align matching words to spoken timestamps, inspect unmatched script/audio words, and optionally apply only matched corrections.
 - Download SRT or VTT. Render and download a playable MP4 with burned-in captions using FFmpeg.
 - Backend API with OpenAPI docs and GitHub Actions checks for frontend build and backend tests.
 
 ## Known limitations
-Roman Telugu currently uses ITRANS transliteration and needs native-speaker normalization and evaluation before it can be considered conversationally polished. Script matching is exact after Unicode word normalization, not phonetic fuzzy matching. Multi-speaker identification, rich styling/templates/animations, undo/redo, custom dictionaries, account management, and cloud deployments are not implemented. This is a single-user local MVP; it does not yet implement authentication or public-deployment security controls. No transcription accuracy percentage is claimed.
+Roman Telugu uses normalized ITRANS transliteration, including common spoken forms, and still needs native-speaker evaluation before it can be considered conversationally polished. Script matching is exact after Unicode word normalization, not phonetic fuzzy matching. Multi-speaker identification, rich styling/templates/animations, undo/redo, custom dictionaries, account management, and cloud deployments are not implemented. This is a single-user local MVP; it does not yet implement authentication or public-deployment security controls. No transcription accuracy percentage is claimed.
 
 ## Branch workflow
 - `develop` is the working branch for features and verification.

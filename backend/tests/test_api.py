@@ -1,7 +1,9 @@
-﻿import shutil
+import shutil
 import subprocess
+from io import BytesIO
 
 import pytest
+from docx import Document
 from fastapi.testclient import TestClient
 
 import app.main as api
@@ -41,6 +43,10 @@ def test_health(client):
     response = client.get("/api/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_roman_telugu_normalization():
+    assert api.romanize_telugu("హాయ్ ఎలా ఉన్నావు? తిన్నావా? ఏం చేస్తున్నావ్? English") == "Hi ela unnavu? tinnava? em chestunnav? English"
 
 
 def test_upload_caption_edit_export_and_delete(client, video_file):
@@ -92,3 +98,49 @@ def test_custom_script_alignment_marks_unmatched_words(client, video_file):
     applied = client.post(f"/api/projects/{project_id}/align-script", json={"script": "1\n00:00:00,000 --> 00:00:01,000\nHello CaptionVerse extra", "apply_matches": True})
     assert applied.json()["project"]["captions"][0]["text"] == "Hello CaptionVerse"
 
+
+def test_caption_style_is_validated_and_used_for_render(client, video_file):
+    project_id = upload(client, video_file).json()["id"]
+    client.put(f"/api/projects/{project_id}/captions", json={
+        "captions": [{"start": 0.1, "end": 1.0, "text": "Styled caption"}]
+    })
+    updated = client.patch(f"/api/projects/{project_id}", json={
+        "style": {"font_size": 38, "font_color": "#A78BFA", "position": "top", "bold": True}
+    })
+    assert updated.status_code == 200
+    assert updated.json()["style"]["font_size"] == 38
+    assert updated.json()["style"]["position"] == "top"
+    invalid = client.patch(f"/api/projects/{project_id}", json={"style": {"font_size": 300}})
+    assert invalid.status_code == 422
+    rendered = client.post(f"/api/projects/{project_id}/render")
+    assert rendered.status_code == 200 and rendered.content[4:8] == b"ftyp"
+
+
+def test_project_duplicate_keeps_shared_media_until_last_copy_is_deleted(client, video_file):
+    original = upload(client, video_file).json()
+    duplicate = client.post(f"/api/projects/{original['id']}/duplicate")
+    assert duplicate.status_code == 201
+    copy = duplicate.json()
+    assert copy["name"].endswith(" copy")
+    assert client.delete(f"/api/projects/{original['id']}").status_code == 204
+    assert client.get(copy["media_url"]).status_code == 200
+    assert client.delete(f"/api/projects/{copy['id']}").status_code == 204
+
+
+
+def test_docx_script_upload_is_extracted_and_aligned(client, video_file):
+    project_id = upload(client, video_file).json()["id"]
+    client.put(f"/api/projects/{project_id}/captions", json={
+        "captions": [{"id": "line", "start": 0, "end": 1, "text": "hello world",
+                      "words": [{"text": "hello", "start": 0, "end": .4}, {"text": "world", "start": .5, "end": 1}]}]
+    })
+    document = Document()
+    document.add_paragraph("Hello world")
+    stream = BytesIO()
+    document.save(stream)
+    uploaded = client.post(f"/api/projects/{project_id}/align-script/file", files={
+        "script_file": ("dialogue.docx", stream.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    })
+    assert uploaded.status_code == 200
+    assert uploaded.json()["script"].strip() == "Hello world"
+    assert uploaded.json()["alignment"]["matched_count"] == 2
