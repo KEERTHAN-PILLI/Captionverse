@@ -1,26 +1,24 @@
 ﻿# Architecture and delivery plan
 
-## Phase 1 foundation
-The React/Vite client is static and responsive. The FastAPI service exposes `/api/health` and OpenAPI documentation. The browser calls no paid service. The local backend is the boundary for future uploads and processing.
+## Implemented in the local MVP
+The React/Vite client includes a landing page, local project dashboard, upload flow, editor, caption preview/timeline, manual edit controls, custom script alignment, subtitle download, and video render. The FastAPI service validates media with FFprobe, stores project metadata and captions in SQLite, stores media locally, runs Faster Whisper on CPU, and renders with FFmpeg/libass. API docs are at `/docs`.
 
-## Planned module boundaries
+Recognized word timestamps are grouped into short caption segments while individual word times and confidence are retained under each segment. Custom scripts use Unicode normalized exact sequence matching. Only words actually matched to the transcript can be applied, and unmatched spoken words are retained. Roman Telugu currently uses ITRANS transliteration and has not been evaluated against native-speaker references.
+
+## Module boundaries
 - `frontend/`: landing, dashboard, upload flow, editor, preview and export UI.
-- `backend/`: validation, project APIs, job lifecycle, local storage policy and rendering orchestration.
-- `ai-engine/` (future): speech recognition, VAD, timestamp alignment, Telugu transliteration and dictionaries behind replaceable interfaces.
-- `tests/` (future): API, processing, synchronization, browser and Telugu reference evaluation suites.
+- `backend/`: validation, project APIs, local storage, transcription, alignment, and rendering orchestration.
+- `backend/tests/`: API tests for health, upload validation, caption persistence, script alignment, subtitle export, and MP4 rendering.
+- `.github/workflows/validate.yml`: build and API validation for pushes and pull requests to `develop` and `main`.
 
-## Local processing direction
-Use FFmpeg for media probing/audio extraction and Faster Whisper as an optional CPU-capable transcription backend. Keep model choice and storage paths configurable. Validate file content, size and duration, generate safe opaque storage names, and never pass user supplied strings to a shell. Investigate Telugu-compatible alignment on a manually annotated corpus before claiming word-level accuracy. Roman Telugu needs evaluation with native speakers and a normalization dictionary. Unclear dialogue should remain marked as uncertain.
+## Local processing and privacy
+FFmpeg probes the video and extracts mono 16 kHz audio. Faster Whisper defaults to `small`, CPU, and int8, with models cached under `storage/models`. Whisper timing is stored per word and grouped for subtitle display. Video paths are opaque generated names, validated against the storage directory, and subprocesses use argument arrays rather than shell commands. Files are limited by `MAX_UPLOAD_MB` and duration is capped at eight hours. Data remains on the device; no remote AI APIs are called.
 
-## Environments and release
-`develop` is the integration and testing branch; `main` is production. Keep secrets and media outside Git. Add independent environment variables, storage locations and deployment workflows when hosting is selected. Promote only a reviewed, verified `develop` commit through a pull request. This repository does not yet configure deployments or branch protection.
+## Quality and known limits
+Automated API tests use locally generated synthetic clips and verify API behavior and rendering. The separate short English speech check verified the installed model produces timestamped words; that is not a Telugu accuracy evaluation. No measured accuracy claims are made. Telugu alignment quality, mixed-language preservation, Roman Telugu normalization, long-video resource use, and multi-accent accuracy need a manually reviewed dataset before production claims.
 
-## Roadmap
-1. Foundation: responsive identity, API health, env and docs.
-2. Secure local upload and metadata extraction.
-3. Real CPU transcription and observable job status.
-4. Telugu/Roman Telugu handling and evaluation.
-5. Timestamped subtitle editing and script alignment.
-6. Preview, style, history and autosave.
-7. Subtitle and rendered video export.
-8. Automated quality, accessibility and resource checks.
+## Remaining roadmap
+- Accessibility review and cross-browser/manual-device testing.
+- Telugu reference-corpus evaluation and native-speaker Roman Telugu normalization.
+- Multi-speaker labels, custom dictionaries, style templates, animations, undo/redo, and autosave recovery.
+- Production hardening, authentication, separate hosted environments, branch protection, and independent deployments.
