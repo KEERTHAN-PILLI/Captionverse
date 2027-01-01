@@ -10,3 +10,5 @@
 .project-card-tools{display:flex;gap:2px}.project-card-tools .icon-button:hover{color:#d7c4ff}
 
 .video-stage{display:block;overflow:hidden}.video-frame{position:absolute;inset:0;overflow:hidden;background:#080711}.video-frame>.video-poster,.video-frame>video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}.video-frame>.video-poster{z-index:0;pointer-events:none}.video-frame>video{z-index:1}.video-frame>.video-caption{position:absolute;z-index:2;left:0;right:0;max-width:90%;margin:auto;padding:5px 10px;border-radius:5px;text-align:center;overflow-wrap:anywhere}.video-frame>.preview-hint{inset:0;z-index:3;justify-content:center}.video-caption .word-current{ text-shadow:0 0 10px currentColor}.video-caption .word-spoken{opacity:.88}.language-explainer{grid-column:1/-1;margin:0;color:#928da2;font-size:8px;line-height:1.55}.caption-options label>span{line-height:1.5}.style-sample span{display:inline}
+
+.transcript-warning{flex:none;margin:8px 10px 0;padding:8px 9px;border:1px solid #e8a85b35;border-radius:6px;background:#e8a85b0b;color:#e8c89b;font-size:8px;line-height:1.5}
