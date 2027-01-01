@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, ArrowDownToLine, ArrowLeft, AudioLines, Captions, Check, ChevronDown, Clapperboard, Clock3, Copy, FileVideo2, FolderOpen, Globe2, HardDriveUpload, LoaderCircle, MoreHorizontal, Pause, Play, Plus, Search, Settings2, Sparkles, Trash2, Type, Upload, WandSparkles, X } from 'lucide-react';
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, AudioLines, Captions, Check, ChevronDown, Clapperboard, Clock3, Copy, FileVideo2, FolderOpen, Globe2, HardDriveUpload, LoaderCircle, MoreHorizontal, Pause, Play, Plus, Search, Settings2, Sparkles, Trash2, Type, Upload, WandSparkles, X } from 'lucide-react';
 import './style.css';
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
