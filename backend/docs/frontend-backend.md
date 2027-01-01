@@ -1,4 +1,4 @@
-﻿# Frontend and backend responsibilities
+# Frontend and backend responsibilities
 
 Captionverse has two independent applications in one repository. They have separate dependencies, start commands, and responsibilities. The browser client does not read the database or video files directly; it uses the FastAPI HTTP API.
 
@@ -38,7 +38,7 @@ The backend owns:
 
 Run it from the repository root after activating `.venv` and installing `backend/requirements.txt`: `uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000`. It serves the API at `http://127.0.0.1:8000`; docs are at `/docs`.
 
-Backend settings are read from the root `.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`. Local database, videos, generated files, and cached models live under `storage/`, which Git ignores.
+Backend settings are read from `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`. Local database, videos, generated files, and cached models live under `storage/`, which Git ignores.
 
 ## How the pieces connect
 
@@ -73,5 +73,5 @@ Check the backend at `http://127.0.0.1:8000/api/health` and open the website at 
 
 - Website layout, browser controls, and UI state belong in `frontend/`.
 - API routes, validation, database access, AI processing, and FFmpeg work belong in `backend/`.
-- Shared API shapes and larger architectural decisions belong in `docs/`.
+- Shared API and architecture notes live in `backend/docs/`.
 - Do not place server secrets or uploaded media in frontend files or Git.

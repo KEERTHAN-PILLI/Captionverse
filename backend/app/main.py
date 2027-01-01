@@ -23,7 +23,10 @@ from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT / ".env")
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_DIR / ".env")
+if not (BACKEND_DIR / ".env").exists():
+    load_dotenv(ROOT / ".env")
 STORE = Path(os.getenv("STORAGE_PATH", ROOT / "storage")).resolve()
 UPLOADS = STORE / "uploads"
 DB_PATH = STORE / "captionverse.sqlite3"
