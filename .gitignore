@@ -8,3 +8,5 @@ __pycache__/
 storage/
 dist/
 *.log
+.pytest_cache/
+!backend/.env.example

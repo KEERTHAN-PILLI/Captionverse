@@ -1,36 +1,27 @@
-﻿# Captionverse
+# Captionverse
 
-**A Universe Beyond Words.** Captionverse is a local-first, Telugu-first video captioning platform. This repository is the Phase 1 foundation: a branded responsive landing page and a documented FastAPI health endpoint. Speech processing, upload, editing and export are planned phases and are not represented as working features yet.
+Captionverse is split into two application folders in this repository:
 
-## Stack
-- Frontend: React, Vite, Lucide
-- Backend: FastAPI, Uvicorn
-- Initial mode: local development; no paid services or external AI calls
+- [`frontend/`](frontend/README.md) — React and Vite website, project dashboard, upload UI, and caption editor.
+- [`backend/`](backend/README.md) — FastAPI API, local project/video storage, transcription, script alignment, subtitle exports, and FFmpeg rendering.
 
-## Run locally (Windows PowerShell)
+The browser frontend calls the backend API over HTTP. Both run independently in separate terminals. Start the backend first, then the frontend.
 
-Backend, in one terminal:
+**Backend — Terminal 1, from repository root:**
+
 ```powershell
-py -m venv .venv
+cd C:\Users\Susmitha\Downloads\Captionverse
 .\.venv\Scripts\Activate.ps1
-pip install -r backend\requirements.txt
-uvicorn app.main:app --app-dir backend --reload
+npm start
 ```
-API health: http://127.0.0.1:8000/api/health · OpenAPI: http://127.0.0.1:8000/docs
 
-Frontend, in another terminal:
+**Frontend — Terminal 2:**
+
 ```powershell
-cd frontend
-npm install
-npm run dev
+cd C:\Users\Susmitha\Downloads\Captionverse\frontend
+npm run dev -- --host 127.0.0.1
 ```
-Open http://localhost:5173.
 
-## Branch workflow
-- `develop` is the default branch for ongoing work and verification.
-- `main` is the production branch. Do not develop or release directly from it.
-- Release changes through a pull request from `develop` to `main` after verification and owner approval.
-- Production deployment is not configured; `dev.captionverse.com` and `captionverse.com` remain placeholders.
+Open http://localhost:5173. Setup and install instructions are in each folder's README. Backend API docs: http://127.0.0.1:8000/docs.
 
-## Roadmap
-See `docs/architecture.md` for the initial architecture and phased implementation. Never commit secrets, uploaded media, generated artifacts, or model weights.
+Only the application folders contain app code. Root files support Git, documentation links, and GitHub Actions. `develop` is the development branch; `main` is reserved for approved releases.
