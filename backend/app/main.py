@@ -38,6 +38,7 @@ DB_LOCK = threading.RLock()
 JOB_LOCK = threading.Lock()
 MODEL_CACHE_LOCK = threading.Lock()
 MODEL_CACHE = {}
+SHRUTI_MODEL_REVISION = "a048972e06043f1f569c00e01f54481a88580436"
 
 def get_whisper_model():
     model_name = os.getenv("WHISPER_MODEL", "small")
@@ -155,6 +156,60 @@ def romanize_telugu(text):
         return re.sub(r"\bhay\b", "Hi", value)
 
     return re.sub(r"[\u0c00-\u0c7f]+", romanize, text)
+
+
+def group_timed_words(words, duration, romanize=False):
+    """Turn model word records into editable captions without losing word timing."""
+    captions, group = [], []
+
+    def flush():
+        if not group:
+            return
+        caption_words = [dict(word) for word in group]
+        text = " ".join(word["text"] for word in caption_words).strip()
+        if romanize:
+            text = romanize_telugu(text)
+            for word in caption_words:
+                word["text"] = romanize_telugu(word["text"])
+        confidences = [word["confidence"] for word in caption_words if word.get("confidence") is not None]
+        start = max(0.0, float(caption_words[0]["start"]))
+        end = min(duration, max(float(caption_words[-1]["end"]), start + .02))
+        captions.append({"id": uuid.uuid4().hex[:10], "start": start, "end": end,
+                         "text": text, "confidence": round(sum(confidences) / len(confidences), 3) if confidences else None,
+                         "speaker": None, "words": caption_words})
+        group.clear()
+
+    for source in words:
+        text = str(source.get("word", source.get("text", ""))).strip()
+        if not text:
+            continue
+        start, end = float(source["start"]), float(source["end"])
+        token = {"text": text, "start": start, "end": end,
+                 "confidence": round(float(source.get("probability", source.get("confidence", 0.0))), 3)}
+        group_text = " ".join(word["text"] for word in group)
+        if group and (start - group[-1]["end"] > .75 or len(group_text) + len(text) > 36 or len(group) >= 6):
+            flush()
+        group.append(token)
+    flush()
+    return captions
+
+
+def get_shruti_model():
+    key = ("shruti-telugu", SHRUTI_MODEL_REVISION)
+    with MODEL_CACHE_LOCK:
+        if key not in MODEL_CACHE:
+            os.environ["CACTUS_TELEMETRY"] = "0"
+            os.environ["NEEDLE_TELEMETRY"] = "0"
+            os.environ["DO_NOT_TRACK"] = "1"
+            from cactus import Whistle
+            from huggingface_hub import hf_hub_download
+            model_dir = STORE / "models" / "shruti-telugu"
+            model_dir.mkdir(parents=True, exist_ok=True)
+            for filename in ("shruti-telugu.cact", "config.json"):
+                hf_hub_download("udgamlabs/shruti-telugu", filename=filename,
+                                revision=SHRUTI_MODEL_REVISION, local_dir=str(model_dir))
+            MODEL_CACHE[key] = Whistle(weights=str(model_dir / "shruti-telugu.cact"))
+        return MODEL_CACHE[key]
 
 
 def probe(path):
@@ -434,73 +489,58 @@ def do_transcribe(project_id):
         with tempfile.TemporaryDirectory(prefix="captionverse-") as temp:
             audio = Path(temp) / "audio.wav"
             subprocess.run([executable("ffmpeg"), "-nostdin", "-y", "-i", item["file_path"], "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], capture_output=True, timeout=3600, check=True)
-            set_job(project_id, "processing", 24, "Loading speech model")
-            try:
-                model = get_whisper_model()
-            except ImportError as exc:
-                raise RuntimeError("Speech recognition is not installed. Run: pip install -r backend/requirements.txt") from exc
-            set_job(project_id, "processing", 38, "Transcribing speech")
-            language = None if item["language"] == "auto" else item["language"]
-            import numpy as np
-            # FFmpeg already decoded and resampled the track. Passing samples directly also avoids AV API drift.
-            waveform = np.fromfile(audio, dtype=np.int16).astype(np.float32) / 32768.0
-            task = "translate" if item["mode"] == "english" else "transcribe"
-            options = {}
-            if item["mode"] == "roman" and item["language"] in {"te", "auto"}:
-                options["initial_prompt"] = "Telugu and English mixed speech. Transcribe every spoken word verbatim. Write Telugu words in Telugu script and spoken English words in English script. Do not translate."
-            beam_size = max(1, min(5, int(os.getenv("WHISPER_BEAM_SIZE", "1"))))
-            segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=beam_size, **options)
-            captions = []
+            use_shruti = item["mode"] in {"native", "roman"} and item["language"] in {"te", "auto"}
             transcription_started = time.monotonic()
-            last_progress = 38
-            processed_audio = 0.0
-            for segment in segments:
-                processed_audio = max(processed_audio, min(float(segment.end), item["duration"]))
-                progress = min(96, 38 + int(58 * processed_audio / max(item["duration"], .1)))
-                if progress > last_progress:
-                    elapsed = time.monotonic() - transcription_started
-                    eta_seconds = round(elapsed * max(0.0, item["duration"] - processed_audio) / max(processed_audio, .1))
-                    set_job(project_id, "processing", progress, f"Transcribing speech ? {progress}%", eta_seconds=eta_seconds)
-                    last_progress = progress
-                words = list(segment.words or [])
-                group = []
-
-                def flush_group():
-                    if not group:
-                        return
-                    start = max(0, float(group[0]["start"]))
-                    end = min(item["duration"], max(float(group[-1]["end"]), start + .02))
-                    text = " ".join(word["text"] for word in group).strip()
-                    captions.append({"id": uuid.uuid4().hex[:10], "start": start, "end": end, "text": text, "confidence": round(sum(word["confidence"] for word in group) / len(group), 3), "speaker": None, "words": group.copy()})
-                    group.clear()
-
-                for word in words:
-                    text = word.word.strip()
-                    if not text:
-                        continue
-                    start, end = float(word.start), float(word.end)
-                    group_text = " ".join(part["text"] for part in group)
-                    if group and (start - group[-1]["end"] > .75 or len(group_text) + len(text) > 36 or len(group) >= 6):
-                        flush_group()
-                    group.append({"text": text, "start": start, "end": end, "confidence": round(float(word.probability), 3)})
-                flush_group()
-                if not words and segment.text.strip():
-                    captions.append({"id": uuid.uuid4().hex[:10], "start": max(0, float(segment.start)), "end": min(item["duration"], float(segment.end)), "text": segment.text.strip(), "confidence": None, "speaker": None, "words": []})
-            if item["mode"] == "roman" and info.language == "te":
-                try:
-                    for caption in captions:
-                        caption["text"] = romanize_telugu(caption["text"])
-                        for word in caption["words"]:
-                            word["text"] = romanize_telugu(word["text"])
-                except ImportError as exc:
-                    raise RuntimeError("Roman Telugu support is not installed. Run: pip install -r backend/requirements.txt") from exc
-            set_job(project_id, "completed", 100, f"Complete · detected {info.language.upper()}", captions=captions)
+            if use_shruti:
+                set_job(project_id, "processing", 18, "Loading Telugu-English model (first run downloads about 30 MB)")
+                model = get_shruti_model()
+                import wave
+                all_words, detected_language = [], "te"
+                with wave.open(str(audio), "rb") as source:
+                    params = source.getparams()
+                    frames_per_chunk = 30 * params.framerate
+                    chunk_index = 0
+                    while True:
+                        frames = source.readframes(frames_per_chunk)
+                        if not frames:
+                            break
+                        chunk_path = Path(temp) / f"chunk-{chunk_index}.wav"
+                        with wave.open(str(chunk_path), "wb") as chunk_file:
+                            chunk_file.setparams(params)
+                            chunk_file.writeframes(frames)
+                        result = model.transcribe(str(chunk_path), language="te" if item["language"] == "te" else None, word_timestamps=True)
+                        detected_language = result.get("language", detected_language)
+                        offset = chunk_index * 30
+                        all_words.extend({**word, "start": float(word["start"]) + offset, "end": float(word["end"]) + offset} for word in result.get("words", []))
+                        processed_audio = min(item["duration"], offset + len(frames) / (params.framerate * params.nchannels * params.sampwidth))
+                        progress = min(96, 18 + int(78 * processed_audio / max(item["duration"], .1)))
+                        elapsed = time.monotonic() - transcription_started
+                        eta_seconds = round(elapsed * max(0.0, item["duration"] - processed_audio) / max(processed_audio, .1))
+                        set_job(project_id, "processing", progress, f"Transcribing Telugu-English · {progress}%", eta_seconds=eta_seconds)
+                        chunk_index += 1
+                captions = group_timed_words(all_words, item["duration"], romanize=item["mode"] == "roman")
+                if not all_words:
+                    raise RuntimeError("The model did not return timed words. Check the audio or try English translation mode.")
+            else:
+                set_job(project_id, "processing", 24, "Loading speech model")
+                model = get_whisper_model()
+                set_job(project_id, "processing", 38, "Transcribing speech")
+                language = None if item["language"] == "auto" else item["language"]
+                import numpy as np
+                waveform = np.fromfile(audio, dtype=np.int16).astype(np.float32) / 32768.0
+                task = "translate" if item["mode"] == "english" else "transcribe"
+                segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=1)
+                timed_words = []
+                for segment in segments:
+                    timed_words.extend({"word": word.word.strip(), "start": float(word.start), "end": float(word.end), "probability": float(word.probability)} for word in (segment.words or []) if word.word.strip())
+                captions = group_timed_words(timed_words, item["duration"])
+                detected_language = info.language
+            set_job(project_id, "completed", 100, f"Complete · detected {detected_language.upper()}", captions=captions, eta_seconds=0)
     except Exception as exc:
         set_job(project_id, "failed", 0, "Transcription failed", str(exc)[:1000])
     finally:
         if acquired:
             JOB_LOCK.release()
-
 @app.post("/api/projects/{project_id}/transcribe", status_code=202)
 def transcribe(project_id: str, background: BackgroundTasks):
     item = get_project(project_id)

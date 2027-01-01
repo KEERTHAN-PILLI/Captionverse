@@ -73,6 +73,19 @@ def test_roman_telugu_keeps_english_words_and_uses_natural_spelling():
     assert api.romanize_telugu(phrase) == "iPhone chala bagundhi"
 
 
+def test_shruti_word_grouping_preserves_each_word_timing_and_romanizes():
+    words = [
+        {"word": "iPhone", "start": 0.1, "end": 0.4, "probability": 0.92},
+        {"word": "చాలా", "start": 0.42, "end": 0.8, "probability": 0.88},
+        {"word": "బాగుంది", "start": 0.81, "end": 1.2, "probability": 0.9},
+    ]
+    captions = api.group_timed_words(words, 2, romanize=True)
+    assert captions[0]["text"] == "iPhone chala bagundhi"
+    assert [(word["text"], word["start"], word["end"]) for word in captions[0]["words"]] == [
+        ("iPhone", 0.1, 0.4), ("chala", 0.42, 0.8), ("bagundhi", 0.81, 1.2),
+    ]
+
+
 def test_upload_caption_edit_export_and_delete(client, video_file):
     created = upload(client, video_file, language="en", mode="native")
     assert created.status_code == 201, created.text
