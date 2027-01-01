@@ -1,0 +1,19 @@
+﻿import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowRight, AudioLines, Captions, Clapperboard, Globe2, Sparkles, Upload, WandSparkles } from 'lucide-react';
+import './style.css';
+
+function App() {
+  return <main>
+    <nav className="nav"><a className="brand" href="#top"><span className="brand-mark"><Captions size={20}/></span>captionverse</a><div className="nav-links"><a href="#how">How it works</a><a href="#languages">Languages</a><a className="nav-cta" href="#start">Start creating <ArrowRight size={15}/></a></div></nav>
+    <section className="hero" id="top"><div className="hero-copy"><div className="eyebrow"><Sparkles size={14}/> YOUR WORDS, IN PERFECT SYNC</div><h1>A universe<br/>beyond <span>words.</span></h1><p className="intro">Turn your videos into stories everyone can follow. Create beautifully timed captions, with Telugu at the heart of it.</p><a className="button" href="#start">Create your first captions <ArrowRight size={17}/></a><div className="trust"><span className="pulse"/> Built for creators, made for every voice</div></div>
+      <div className="preview-wrap"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="video-card"><div className="video-scene"><div className="sun"/><div className="hill hill-back"/><div className="hill hill-front"/><div className="scene-label"><AudioLines size={14}/> VIDEO PREVIEW</div><div className="caption-chip">Mee kathaki <b>kottha</b> roopam.</div><div className="play">▶</div></div><div className="player"><span>00:08</span><div className="track"><i/></div><span>00:32</span></div><div className="wave"><AudioLines size={16}/>{Array.from({length:35},(_,i)=><i key={i} style={{height:`${8+(i*17%22)}px`}}/>)}</div></div><div className="floating-tag tag-top"><span className="tag-icon"><WandSparkles size={16}/></span><div><b>Words in sync</b><small>Timing, handled.</small></div></div><div className="floating-tag tag-bottom"><span className="tag-icon tag-blue"><Globe2 size={16}/></span><div><b>Telugu-first</b><small>Native or Roman script</small></div></div></div>
+    </section>
+    <section className="features" id="how"><div className="section-head"><span className="eyebrow">A SMOOTHER CREATIVE FLOW</span><h2>From raw footage to <span>ready to share.</span></h2></div><div className="feature-grid"><article><div className="feature-icon"><Upload size={19}/></div><h3>Bring your video</h3><p>Start with a clip from your camera roll. Your local workflow keeps the creative process close to home.</p></article><article><div className="feature-icon"><AudioLines size={19}/></div><h3>Find the words</h3><p>Build toward real speech recognition and carefully aligned timing, with Telugu in focus.</p></article><article><div className="feature-icon"><Clapperboard size={19}/></div><h3>Make it yours</h3><p>Shape the look, refine the words, and prepare captions for the platforms you create for.</p></article></div></section>
+    <section className="languages" id="languages"><div><span className="eyebrow">LANGUAGE THAT FEELS LIKE YOU</span><h2>Your voice, <span>your way.</span></h2></div><div className="language-pills"><span>తెలుగు</span><span>Roman Telugu</span><span>English</span><span>Telugu + English</span></div></section>
+    <section className="start" id="start"><div className="start-mark"><Captions size={22}/></div><h2>Your next story starts here.</h2><p>The Captionverse foundation is ready for its next phase.</p><a className="button" href="mailto:hello@captionverse.com">Let’s get creating <ArrowRight size={17}/></a></section>
+    <footer><a className="brand" href="#top"><span className="brand-mark"><Captions size={18}/></span>captionverse</a><span>A Universe Beyond Words.</span><span>Phase 1 foundation</span></footer>
+  </main>;
+}
+
+createRoot(document.getElementById('root')).render(<App/>);
