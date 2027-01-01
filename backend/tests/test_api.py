@@ -125,6 +125,15 @@ def test_caption_style_is_validated_and_used_for_render(client, video_file):
     assert invalid.status_code == 422
     rendered = client.post(f"/api/projects/{project_id}/render")
     assert rendered.status_code == 200 and rendered.content[4:8] == b"ftyp"
+    video_stream = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height",
+         "-of", "csv=p=0", "pipe:0"], input=rendered.content, capture_output=True, check=True, timeout=30,
+    ).stdout.decode().strip()
+    audio_stream = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+         "-of", "csv=p=0", "pipe:0"], input=rendered.content, capture_output=True, check=True, timeout=30,
+    ).stdout.decode().strip()
+    assert video_stream.startswith("h264,") and audio_stream == "aac"
 
 
 def test_project_duplicate_keeps_shared_media_until_last_copy_is_deleted(client, video_file):
