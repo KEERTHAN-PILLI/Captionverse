@@ -38,7 +38,7 @@ The backend owns:
 
 Run it from the repository root after activating `.venv` and installing `backend/requirements.txt`: `uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000`. It serves the API at `http://127.0.0.1:8000`; docs are at `/docs`.
 
-Backend settings are read from `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`. Local database, videos, generated files, and cached models live under `storage/`, which Git ignores.
+Backend settings are read from `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`, `WHISPER_CPU_THREADS`, and `WHISPER_BEAM_SIZE`. Local database, videos, generated files, and cached models live under `storage/`, which Git ignores.
 
 ## How the pieces connect
 

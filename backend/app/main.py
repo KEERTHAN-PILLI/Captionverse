@@ -35,6 +35,24 @@ ALLOWED = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 DEFAULT_STYLE = {"font_size": 30, "font_color": "#FFFFFF", "highlight_color": "#A78BFA", "font_family": "Arial", "background_opacity": 72, "position": "bottom", "bold": True}
 DB_LOCK = threading.RLock()
 JOB_LOCK = threading.Lock()
+MODEL_CACHE_LOCK = threading.Lock()
+MODEL_CACHE = {}
+
+def get_whisper_model():
+    model_name = os.getenv("WHISPER_MODEL", "small")
+    device = os.getenv("WHISPER_DEVICE", "cpu")
+    compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+    cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", str(min(os.cpu_count() or 4, 6))))
+    key = (model_name, device, compute_type, cpu_threads)
+    with MODEL_CACHE_LOCK:
+        if key not in MODEL_CACHE:
+            from faster_whisper import WhisperModel
+            MODEL_CACHE[key] = WhisperModel(
+                model_name, device=device, compute_type=compute_type,
+                cpu_threads=cpu_threads, download_root=str(STORE / "models"),
+            )
+        return MODEL_CACHE[key]
+
 
 def recover_interrupted_jobs():
     with DB_LOCK, connect() as db:
@@ -415,11 +433,9 @@ def do_transcribe(project_id):
             subprocess.run([executable("ffmpeg"), "-nostdin", "-y", "-i", item["file_path"], "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], capture_output=True, timeout=3600, check=True)
             set_job(project_id, "processing", 24, "Loading speech model")
             try:
-                from faster_whisper import WhisperModel
+                model = get_whisper_model()
             except ImportError as exc:
                 raise RuntimeError("Speech recognition is not installed. Run: pip install -r backend/requirements.txt") from exc
-            model_name = os.getenv("WHISPER_MODEL", "small")
-            model = WhisperModel(model_name, device=os.getenv("WHISPER_DEVICE", "cpu"), compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8"), download_root=str(STORE / "models"))
             set_job(project_id, "processing", 38, "Transcribing speech")
             language = None if item["language"] == "auto" else item["language"]
             import numpy as np
@@ -429,9 +445,15 @@ def do_transcribe(project_id):
             options = {}
             if item["mode"] == "roman" and item["language"] in {"te", "auto"}:
                 options["initial_prompt"] = "Telugu and English mixed speech. Transcribe every spoken word verbatim. Write Telugu words in Telugu script and spoken English words in English script. Do not translate."
-            segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=5, **options)
+            beam_size = max(1, min(5, int(os.getenv("WHISPER_BEAM_SIZE", "1"))))
+            segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=beam_size, **options)
             captions = []
+            last_progress = 38
             for segment in segments:
+                progress = min(96, 38 + int(58 * min(float(segment.end), item["duration"]) / max(item["duration"], .1)))
+                if progress > last_progress:
+                    set_job(project_id, "processing", progress, f"Transcribing speech ? {progress}%")
+                    last_progress = progress
                 words = list(segment.words or [])
                 group = []
 

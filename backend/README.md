@@ -25,7 +25,7 @@ API: http://127.0.0.1:8000
 Health: http://127.0.0.1:8000/api/health
 API docs: http://127.0.0.1:8000/docs
 
-Settings live in `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`. Data and model files stay local under `storage/` by default.
+Settings live in `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`, `WHISPER_CPU_THREADS`, and `WHISPER_BEAM_SIZE`. Data and model files stay local under `storage/` by default.
 
 Run tests from the repository root:
 
