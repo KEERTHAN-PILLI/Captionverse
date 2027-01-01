@@ -45,6 +45,19 @@ def test_health(client):
     assert response.json()["status"] == "ok"
 
 
+def test_interrupted_transcription_jobs_are_reset_for_retry(client, video_file):
+    project_id = upload(client, video_file).json()["id"]
+    with api.connect() as db:
+        db.execute("UPDATE projects SET status='processing', progress=48, stage='Transcribing', eta_seconds=70 WHERE id=?", (project_id,))
+        db.commit()
+    api.recover_interrupted_jobs()
+    project = client.get(f"/api/projects/{project_id}").json()
+    assert project["status"] == "uploaded"
+    assert project["progress"] == 0
+    assert project["stage"] == "Ready to retry transcription"
+    assert project["eta_seconds"] is None
+
+
 def test_backend_root_points_to_frontend(client):
     response = client.get("/")
     assert response.status_code == 200
@@ -55,6 +68,24 @@ def test_roman_telugu_normalization():
     assert api.romanize_telugu("హాయ్ ఎలా ఉన్నావు? తిన్నావా? ఏం చేస్తున్నావ్? English") == "Hi ela unnavu? tinnava? em chestunnav? English"
 
 
+def test_roman_telugu_keeps_english_words_and_uses_natural_spelling():
+    phrase = "iPhone \u0c1a\u0c3e\u0c32\u0c3e \u0c2c\u0c3e\u0c17\u0c41\u0c02\u0c26\u0c3f"
+    assert api.romanize_telugu(phrase) == "iPhone chala bagundhi"
+
+
+def test_shruti_word_grouping_preserves_each_word_timing_and_romanizes():
+    words = [
+        {"word": "iPhone", "start": 0.1, "end": 0.4, "probability": 0.92},
+        {"word": "చాలా", "start": 0.42, "end": 0.8, "probability": 0.88},
+        {"word": "బాగుంది", "start": 0.81, "end": 1.2, "probability": 0.9},
+    ]
+    captions = api.group_timed_words(words, 2, romanize=True)
+    assert captions[0]["text"] == "iPhone chala bagundhi"
+    assert [(word["text"], word["start"], word["end"]) for word in captions[0]["words"]] == [
+        ("iPhone", 0.1, 0.4), ("chala", 0.42, 0.8), ("bagundhi", 0.81, 1.2),
+    ]
+
+
 def test_upload_caption_edit_export_and_delete(client, video_file):
     created = upload(client, video_file, language="en", mode="native")
     assert created.status_code == 201, created.text
@@ -62,6 +93,9 @@ def test_upload_caption_edit_export_and_delete(client, video_file):
     assert project["language"] == "en"
     assert project["width"] == 320
     assert client.get(project["media_url"]).status_code == 200
+    thumbnail = client.get(f"/api/projects/{project['id']}/thumbnail")
+    assert thumbnail.status_code == 200 and thumbnail.headers["content-type"] == "image/jpeg"
+    assert thumbnail.content[:2] == b"\xff\xd8"
 
     saved = client.put(f"/api/projects/{project['id']}/captions", json={
         "captions": [{"id": "one", "start": 0.2, "end": 1.2, "text": "Hello world"}]
@@ -108,18 +142,33 @@ def test_custom_script_alignment_marks_unmatched_words(client, video_file):
 def test_caption_style_is_validated_and_used_for_render(client, video_file):
     project_id = upload(client, video_file).json()["id"]
     client.put(f"/api/projects/{project_id}/captions", json={
-        "captions": [{"start": 0.1, "end": 1.0, "text": "Styled caption"}]
+        "captions": [{"start": 0.1, "end": 1.0, "text": "Styled caption",
+                      "words": [{"text": "Styled", "start": 0.1, "end": 0.5},
+                                {"text": "caption", "start": 0.55, "end": 1.0}]}]
     })
     updated = client.patch(f"/api/projects/{project_id}", json={
-        "style": {"font_size": 38, "font_color": "#A78BFA", "position": "top", "bold": True}
+        "style": {"font_size": 38, "font_color": "#A78BFA", "highlight_color": "#FFCC44",
+                  "font_family": "Georgia", "position": "top", "bold": True}
     })
     assert updated.status_code == 200
     assert updated.json()["style"]["font_size"] == 38
     assert updated.json()["style"]["position"] == "top"
+    assert updated.json()["style"]["highlight_color"] == "#FFCC44"
+    assert updated.json()["style"]["font_family"] == "Georgia"
     invalid = client.patch(f"/api/projects/{project_id}", json={"style": {"font_size": 300}})
     assert invalid.status_code == 422
     rendered = client.post(f"/api/projects/{project_id}/render")
     assert rendered.status_code == 200 and rendered.content[4:8] == b"ftyp"
+    video_stream = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,width,height",
+         "-of", "csv=p=0", "pipe:0"], input=rendered.content, capture_output=True, check=True, timeout=30,
+    ).stdout.decode().strip()
+    audio_stream = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+         "-of", "csv=p=0", "pipe:0"], input=rendered.content, capture_output=True, check=True, timeout=30,
+    ).stdout.decode().strip()
+    assert video_stream.startswith("h264,Constrained Baseline,320,180")
+    assert audio_stream == "aac"
 
 
 def test_project_duplicate_keeps_shared_media_until_last_copy_is_deleted(client, video_file):
