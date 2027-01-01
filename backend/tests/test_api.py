@@ -108,14 +108,19 @@ def test_custom_script_alignment_marks_unmatched_words(client, video_file):
 def test_caption_style_is_validated_and_used_for_render(client, video_file):
     project_id = upload(client, video_file).json()["id"]
     client.put(f"/api/projects/{project_id}/captions", json={
-        "captions": [{"start": 0.1, "end": 1.0, "text": "Styled caption"}]
+        "captions": [{"start": 0.1, "end": 1.0, "text": "Styled caption",
+                      "words": [{"text": "Styled", "start": 0.1, "end": 0.5},
+                                {"text": "caption", "start": 0.55, "end": 1.0}]}]
     })
     updated = client.patch(f"/api/projects/{project_id}", json={
-        "style": {"font_size": 38, "font_color": "#A78BFA", "position": "top", "bold": True}
+        "style": {"font_size": 38, "font_color": "#A78BFA", "highlight_color": "#FFCC44",
+                  "font_family": "Georgia", "position": "top", "bold": True}
     })
     assert updated.status_code == 200
     assert updated.json()["style"]["font_size"] == 38
     assert updated.json()["style"]["position"] == "top"
+    assert updated.json()["style"]["highlight_color"] == "#FFCC44"
+    assert updated.json()["style"]["font_family"] == "Georgia"
     invalid = client.patch(f"/api/projects/{project_id}", json={"style": {"font_size": 300}})
     assert invalid.status_code == 422
     rendered = client.post(f"/api/projects/{project_id}/render")
