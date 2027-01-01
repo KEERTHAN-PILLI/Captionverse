@@ -55,6 +55,11 @@ def test_roman_telugu_normalization():
     assert api.romanize_telugu("హాయ్ ఎలా ఉన్నావు? తిన్నావా? ఏం చేస్తున్నావ్? English") == "Hi ela unnavu? tinnava? em chestunnav? English"
 
 
+def test_roman_telugu_keeps_english_words_and_uses_natural_spelling():
+    phrase = "iPhone \u0c1a\u0c3e\u0c32\u0c3e \u0c2c\u0c3e\u0c17\u0c41\u0c02\u0c26\u0c3f"
+    assert api.romanize_telugu(phrase) == "iPhone chala bagundhi"
+
+
 def test_upload_caption_edit_export_and_delete(client, video_file):
     created = upload(client, video_file, language="en", mode="native")
     assert created.status_code == 201, created.text

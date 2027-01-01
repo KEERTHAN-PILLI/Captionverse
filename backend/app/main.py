@@ -117,6 +117,10 @@ def romanize_telugu(text):
         value = transliterate(match.group(0), sanscript.TELUGU, sanscript.ITRANS).lower()
         value = "".join(char for char in unicodedata.normalize("NFKD", value) if not unicodedata.combining(char))
         value = re.sub(r"\belaa\b", "ela", value)
+        value = re.sub(r"\bchaalaa\b", "chala", value)
+        value = re.sub(r"\bbaagumdi\b", "bagundhi", value)
+        value = re.sub(r"\bbaagundi\b", "bagundhi", value)
+        value = re.sub(r"\bbagumdi\b", "bagundhi", value)
         return re.sub(r"\bhay\b", "Hi", value)
 
     return re.sub(r"[\u0c00-\u0c7f]+", romanize, text)
@@ -413,7 +417,10 @@ def do_transcribe(project_id):
             # FFmpeg already decoded and resampled the track. Passing samples directly also avoids AV API drift.
             waveform = np.fromfile(audio, dtype=np.int16).astype(np.float32) / 32768.0
             task = "translate" if item["mode"] == "english" else "transcribe"
-            segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=5)
+            options = {}
+            if item["mode"] == "roman" and item["language"] in {"te", "auto"}:
+                options["initial_prompt"] = "Telugu and English mixed speech. Transcribe every spoken word verbatim. Write Telugu words in Telugu script and spoken English words in English script. Do not translate."
+            segments, info = model.transcribe(waveform, language=language, task=task, word_timestamps=True, vad_filter=True, beam_size=5, **options)
             captions = []
             for segment in segments:
                 words = list(segment.words or [])
