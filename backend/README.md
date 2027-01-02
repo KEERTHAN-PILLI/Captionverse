@@ -29,7 +29,7 @@ Settings live in `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL
 
 ## Translated dubbing
 
-The editor's **Dub & translate** action creates a rendered MP4 with independently selected English or Telugu subtitles and speech. It uses Edge TTS for speech synthesis and a LibreTranslate-compatible endpoint for translation. Configure `LIBRETRANSLATE_URL` (and `LIBRETRANSLATE_API_KEY` when required) in `backend/.env`, then restart the API. Install the added `edge-tts` dependency with `pip install -r backend\requirements.txt`. Translation needs the configured service and internet access; speech timing follows caption segments, and the export replaces the original audio. Review source captions before rendering because translation and speech pronunciation depend on the configured services and voice.
+The editor's **Dub & translate** action creates a rendered MP4 with independently selected English or Telugu subtitles and speech. By default, Captionverse uses local CPU int8 ONNX builds of AI4Bharat IndicTrans2 for English↔Indic and Indic↔Indic translation. The first translation downloads the models (about 1 GB total) under `storage/models`; later translation runs locally without a service key, usage quota, or internet connection. Install dependencies with `pip install -r backend\requirements.txt`, then restart the API. `LIBRETRANSLATE_URL` remains an optional override for a compatible translator that supports your selected languages. Speech synthesis uses Edge TTS and requires internet access. Speech timing follows caption segments, and the export replaces the original audio. Review translated subtitle and speech text before rendering.
 
 Run tests from the repository root:
 

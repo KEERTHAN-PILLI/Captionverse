@@ -205,11 +205,19 @@ def test_dubbing_voice_catalog_and_translation_setup_status(client, monkeypatch)
     monkeypatch.delenv("LIBRETRANSLATE_URL", raising=False)
     catalog = client.get("/api/dubbing/voices")
     assert catalog.status_code == 200
-    assert catalog.json()["translation_configured"] is False
+    assert catalog.json()["translation_configured"] is True
+    assert catalog.json()["translation_provider"] == "local IndicTrans2"
     assert "te-IN-ShrutiNeural" in catalog.json()["voices"]["te"]
-    with pytest.raises(Exception) as exc:
-        api.translate_text("hello", "te")
-    assert getattr(exc.value, "status_code", None) == 503
+    monkeypatch.setattr(api, "translate_local", lambda text, target, source: f"{source}-{target}:{text}")
+    assert api.translate_text("hello", "te", "en") == "en-te:hello"
+
+
+def test_local_translation_detects_supported_source_scripts():
+    hindi = "".join(chr(code) for code in [0x0928, 0x092E, 0x0938, 0x094D, 0x0924, 0x0947])
+    telugu = "".join(chr(code) for code in [0x0C28, 0x0C2E, 0x0C38, 0x0C4D, 0x0C15, 0x0C3E, 0x0C30, 0x0C02])
+    assert api.detect_local_source_language(hindi) == "hin_Deva"
+    assert api.detect_local_source_language(telugu) == "tel_Telu"
+    assert api.detect_local_source_language("Good morning") == "eng_Latn"
 
 
 def test_dubbed_render_requires_transcription_before_render(client, video_file):

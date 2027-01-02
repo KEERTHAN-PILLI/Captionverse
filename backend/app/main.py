@@ -1,4 +1,5 @@
 import difflib
+import importlib.util
 from io import BytesIO
 import json
 import os
@@ -6,6 +7,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -228,6 +230,109 @@ def get_shruti_model():
                                 revision=SHRUTI_MODEL_REVISION, local_dir=str(model_dir))
             MODEL_CACHE[key] = Whistle(weights=str(model_dir / "shruti-telugu.cact"))
         return MODEL_CACHE[key]
+
+
+INDICTRANS_MODELS = {
+    "indic-indic": ("hari31416/indictrans2-indic-indic-dist-320M-ONNX-int8", "b04956dee2f2a3e06e44bf09f8d654a6b81af99a", "indictrans2-indic-indic-int8"),
+    "indic-en": ("hari31416/indictrans2-indic-en-dist-200M-ONNX-int8", "a7ecdc0ba73148c6e1d051ca372332471d8aff4f", "indictrans2-indic-en-int8"),
+    "en-indic": ("hari31416/indictrans2-en-indic-dist-200M-ONNX-int8", "1eaa43a3fb76f382f1b22c76e56f6ab4926ad68b", "indictrans2-en-indic-int8"),
+}
+INDICTRANS_MODEL_FILES = (
+    "encoder_model.onnx", "encoder_model.onnx.data", "decoder_model.onnx",
+    "decoder_shared.onnx.data", "decoder_with_past_model.onnx", "tokenizer_src.json",
+    "tokenizer_tgt.json", "tokenizer_meta.json", "translate.py",
+)
+
+
+def local_translation_status():
+    installed = all(importlib.util.find_spec(name) is not None for name in ("onnxruntime", "tokenizers", "IndicTransToolkit"))
+    downloaded = all(
+        all((STORE / "models" / directory / name).is_file() for name in INDICTRANS_MODEL_FILES)
+        for _, _, directory in INDICTRANS_MODELS.values()
+    )
+    if os.getenv("LIBRETRANSLATE_URL", "").strip():
+        return {"provider": "LibreTranslate", "ready": True, "message": "Using the configured translation service."}
+    if not installed:
+        return {"provider": "local IndicTrans2", "ready": False, "message": "Install the local translation dependencies with pip install -r backend/requirements.txt."}
+    if downloaded:
+        return {"provider": "local IndicTrans2", "ready": True, "message": "Local IndicTrans2 is ready. Translation runs on this computer without an API quota."}
+    return {"provider": "local IndicTrans2", "ready": True, "message": "The first translations download local English↔Indic and Indic↔Indic models (about 1 GB total); later translations run on this computer without an API quota."}
+
+
+def get_indictrans_model(direction):
+    model_id, revision, directory = INDICTRANS_MODELS[direction]
+    model_dir = STORE / "models" / directory
+    key = ("indictrans2-onnx-int8", direction, revision)
+    with MODEL_CACHE_LOCK:
+        if key not in MODEL_CACHE:
+            if not all(importlib.util.find_spec(name) is not None for name in ("onnxruntime", "tokenizers", "IndicTransToolkit")):
+                raise RuntimeError("Local translation dependencies are missing. Install backend requirements and restart the API.")
+            from huggingface_hub import snapshot_download
+            model_dir.mkdir(parents=True, exist_ok=True)
+            snapshot_download(
+                repo_id=model_id, revision=revision,
+                local_dir=str(model_dir),
+                allow_patterns=["encoder_model.onnx", "encoder_model.onnx.data", "decoder_model.onnx",
+                                "decoder_shared.onnx.data", "decoder_with_past_model.onnx", "tokenizer_src.json",
+                                "tokenizer_tgt.json", "tokenizer_meta.json", "generation_config.json", "translate.py"],
+            )
+            runtime_path = model_dir / "translate.py"
+            # Import only the toolkit's compiled text processor. Its package
+            # __init__ also imports a PyTorch collator that this ONNX runtime
+            # does not need and which is not compatible with Transformers 5.
+            toolkit_spec = importlib.util.find_spec("IndicTransToolkit")
+            if not toolkit_spec or not toolkit_spec.submodule_search_locations:
+                raise RuntimeError("IndicTransToolkit is not installed.")
+            package_path = Path(next(iter(toolkit_spec.submodule_search_locations)))
+            package = sys.modules.get("IndicTransToolkit")
+            if package is None or not hasattr(package, "IndicProcessor"):
+                package = __import__("types").ModuleType("IndicTransToolkit")
+                package.__path__ = [str(package_path)]
+                package.__spec__ = toolkit_spec
+                sys.modules["IndicTransToolkit"] = package
+                processor_path = next(package_path.glob("processor*.pyd"), None)
+                if processor_path is None:
+                    raise RuntimeError("IndicTransToolkit processor is not installed for this Python version.")
+                processor_spec = importlib.util.spec_from_file_location("IndicTransToolkit.processor", processor_path)
+                if not processor_spec or not processor_spec.loader:
+                    raise RuntimeError("Could not load the IndicTrans text processor.")
+                processor_module = importlib.util.module_from_spec(processor_spec)
+                sys.modules[processor_spec.name] = processor_module
+                processor_spec.loader.exec_module(processor_module)
+                package.IndicProcessor = processor_module.IndicProcessor
+            spec = importlib.util.spec_from_file_location("captionverse_indictrans_runtime", runtime_path)
+            if not spec or not spec.loader:
+                raise RuntimeError("Could not load the local IndicTrans runtime.")
+            runtime = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(runtime)
+            MODEL_CACHE[key] = runtime.IndicTransONNX(str(model_dir))
+        return MODEL_CACHE[key]
+
+
+def detect_local_source_language(text):
+    if re.search(r"[\u0c00-\u0c7f]", text):
+        return "tel_Telu"
+    if re.search(r"[\u0900-\u097f]", text):
+        return "hin_Deva"
+    if re.search(r"[A-Za-z]", text):
+        return "eng_Latn"
+    raise HTTPException(422, "Could not identify Hindi, English, or Telugu from this caption. Choose the source language manually.")
+
+
+def translate_local(text, target_language, source_language="auto"):
+    source_codes = {"hi": "hin_Deva", "en": "eng_Latn", "te": "tel_Telu"}
+    target_codes = {"en": "eng_Latn", "te": "tel_Telu"}
+    source = source_codes.get(source_language) or detect_local_source_language(text)
+    target = target_codes[target_language]
+    if source == target:
+        return text
+    direction = "en-indic" if source == "eng_Latn" else "indic-en" if target == "eng_Latn" else "indic-indic"
+    try:
+        return get_indictrans_model(direction).translate(text, src_lang=source, tgt_lang=target, max_new_tokens=128)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, f"Local IndicTrans2 could not translate this caption: {str(exc)[:300]}") from exc
 
 
 def probe(path):
@@ -590,8 +695,11 @@ def export_captions(project_id: str, format: str):
 
 @app.get("/api/dubbing/voices")
 def dubbing_voices():
+    translation = local_translation_status()
     return {
-        "translation_configured": bool(os.getenv("LIBRETRANSLATE_URL")),
+        "translation_configured": translation["ready"],
+        "translation_provider": translation["provider"],
+        "translation_message": translation["message"],
         "voices": {
             "en": ["en-US-AriaNeural", "en-US-GuyNeural"],
             "te": ["te-IN-ShrutiNeural", "te-IN-MohanNeural"],
@@ -608,7 +716,7 @@ def translate_text(text, target_language, source_language="auto"):
 
     endpoint = os.getenv("LIBRETRANSLATE_URL", "").strip().rstrip("/")
     if not endpoint:
-        raise HTTPException(503, "Translation is not configured. Set LIBRETRANSLATE_URL in backend/.env and restart the API.")
+        return translate_local(text, target_language, source_language)
     payload = {"q": text, "source": source_language, "target": target_language, "format": "text"}
     api_key = os.getenv("LIBRETRANSLATE_API_KEY", "").strip()
     if api_key:

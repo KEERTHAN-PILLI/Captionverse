@@ -8,4 +8,8 @@ pytest>=8.0,<10.0
 python-dotenv>=1.0,<2.0
 python-docx>=1.1,<2.0
 edge-tts>=7.0,<8.0
+onnxruntime>=1.20,<2.0
+tokenizers>=0.23,<1.0
+transformers>=5.0,<6.0
+IndicTransToolkit>=1.1,<2.0
 cactus-compute==4.4.4
