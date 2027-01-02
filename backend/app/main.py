@@ -88,6 +88,24 @@ class ScriptAlignment(BaseModel):
     apply_matches: bool = False
 
 
+class DubRender(BaseModel):
+    source_language: str = Field(default="auto", pattern="^(auto|en|te|hi)$")
+    subtitle_language: str = Field(pattern="^(en|te)$")
+    audio_language: str = Field(pattern="^(en|te)$")
+    voice: str = Field(min_length=1, max_length=120)
+    style: str = Field(default="natural", pattern="^(natural|bright|calm|energetic)$")
+    captions: list[dict] = Field(min_length=1, max_length=3000)
+    subtitle_captions: Optional[list[dict]] = None
+    audio_captions: Optional[list[dict]] = None
+
+
+class DubTranslate(BaseModel):
+    source_language: str = Field(default="auto", pattern="^(auto|en|te|hi)$")
+    subtitle_language: str = Field(pattern="^(en|te)$")
+    audio_language: str = Field(pattern="^(en|te)$")
+    captions: list[dict] = Field(min_length=1, max_length=500)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -568,6 +586,191 @@ def export_captions(project_id: str, format: str):
         parts.append(f"{index}\n{timestamp(caption['start'])} --> {timestamp(caption['end'])}\n{caption['text']}\n")
     body = "\n".join(parts)
     return Response(body, media_type="text/vtt" if format == "vtt" else "application/x-subrip", headers={"Content-Disposition": f"attachment; filename=\"captionverse-{project_id[:8]}.{format}\""})
+
+
+@app.get("/api/dubbing/voices")
+def dubbing_voices():
+    return {
+        "translation_configured": bool(os.getenv("LIBRETRANSLATE_URL")),
+        "voices": {
+            "en": ["en-US-AriaNeural", "en-US-GuyNeural"],
+            "te": ["te-IN-ShrutiNeural", "te-IN-MohanNeural"],
+        },
+        "styles": ["natural", "bright", "calm", "energetic"],
+    }
+
+
+def translate_text(text, target_language, source_language="auto"):
+    """Translate one caption using a configured LibreTranslate-compatible service."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    endpoint = os.getenv("LIBRETRANSLATE_URL", "").strip().rstrip("/")
+    if not endpoint:
+        raise HTTPException(503, "Translation is not configured. Set LIBRETRANSLATE_URL in backend/.env and restart the API.")
+    payload = {"q": text, "source": source_language, "target": target_language, "format": "text"}
+    api_key = os.getenv("LIBRETRANSLATE_API_KEY", "").strip()
+    if api_key:
+        payload["api_key"] = api_key
+    request = urllib.request.Request(
+        endpoint + "/translate", data=urllib.parse.urlencode(payload).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        translated = str(result.get("translatedText", "")).strip()
+        if not translated:
+            raise ValueError("Translation service returned empty text.")
+        return translated
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"Translation service failed: {str(exc)[:300]}") from exc
+
+
+def translate_caption_sets(captions, source_language, subtitle_language, audio_language):
+    subtitle_result, audio_result = [], []
+    for caption in captions:
+        def translated(target):
+            if source_language != "auto" and source_language == target:
+                return caption["text"]
+            return translate_text(caption["text"], target, source_language)
+        subtitle_text = translated(subtitle_language)
+        audio_text = subtitle_text if audio_language == subtitle_language else translated(audio_language)
+        subtitle_result.append({**caption, "text": subtitle_text})
+        audio_result.append({**caption, "text": audio_text})
+    return subtitle_result, audio_result
+
+
+@app.post("/api/projects/{project_id}/translate-captions")
+def translate_captions(project_id: str, body: DubTranslate):
+    item = get_project(project_id)
+    checked = []
+    for index, caption in enumerate(body.captions, 1):
+        try:
+            start, end = float(caption["start"]), float(caption["end"])
+            text = str(caption["text"]).strip()
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, f"Caption {index} is invalid.") from exc
+        if not text or start < 0 or end <= start or end > item["duration"] + .1:
+            raise HTTPException(422, f"Caption {index} has invalid text or timing.")
+        checked.append({"id": str(caption.get("id", index)), "start": start, "end": min(end, item["duration"]), "text": text})
+    if len(checked) > 500:
+        raise HTTPException(413, "Translation preview supports up to 500 caption segments.")
+    subtitles, speech = translate_caption_sets(checked, body.source_language, body.subtitle_language, body.audio_language)
+    return {"subtitle_captions": subtitles, "audio_captions": speech}
+
+
+@app.post("/api/projects/{project_id}/dubbed-render")
+async def dubbed_render(project_id: str, body: DubRender):
+    """Translate captions independently for subtitles and speech, then render a dubbed MP4."""
+    item = get_project(project_id)
+    if item["status"] != "completed" or not item["captions"]:
+        raise HTTPException(409, "Generate captions before creating a dubbed video.")
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(503, "FFmpeg is required to create a dubbed video.")
+    try:
+        from edge_tts import Communicate
+    except ImportError as exc:
+        raise HTTPException(503, "Speech generation is not installed. Install backend requirements and restart the API.") from exc
+    if body.voice not in {"en-US-AriaNeural", "en-US-GuyNeural", "te-IN-ShrutiNeural", "te-IN-MohanNeural"}:
+        raise HTTPException(422, "Choose a supported English or Telugu voice.")
+    source_captions = body.captions
+    checked = []
+    for index, caption in enumerate(source_captions, 1):
+        try:
+            start, end = float(caption["start"]), float(caption["end"])
+            text = str(caption["text"]).strip()
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, f"Caption {index} is invalid.") from exc
+        if not text or start < 0 or end <= start or end > item["duration"] + .1:
+            raise HTTPException(422, f"Caption {index} has invalid text or timing.")
+        checked.append({"id": str(caption.get("id", index)), "start": start, "end": min(end, item["duration"]), "text": text})
+    if len(checked) > 500:
+        raise HTTPException(413, "Dub exports support up to 500 caption segments per render.")
+    if body.subtitle_captions is not None and body.audio_captions is not None:
+        if len(body.subtitle_captions) != len(checked) or len(body.audio_captions) != len(checked):
+            raise HTTPException(422, "Translated captions must match the source caption count.")
+        translated_subtitles, translated_audio = [], []
+        for index, source in enumerate(checked):
+            sub_text = str(body.subtitle_captions[index].get("text", "")).strip()
+            audio_text = str(body.audio_captions[index].get("text", "")).strip()
+            if not sub_text or not audio_text:
+                raise HTTPException(422, f"Translated caption {index + 1} cannot be empty.")
+            translated_subtitles.append({**source, "text": sub_text})
+            translated_audio.append({**source, "text": audio_text})
+    else:
+        translated_subtitles, translated_audio = translate_caption_sets(checked, body.source_language, body.subtitle_language, body.audio_language)
+
+    import tempfile
+    from pathlib import Path
+
+    rates = {"natural": "+0%", "bright": "+8%", "calm": "-8%", "energetic": "+14%"}
+    export_dir = STORE / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    output = export_dir / f"{uuid.uuid4().hex}.mp4"
+    try:
+        with tempfile.TemporaryDirectory(prefix="captionverse-dub-") as temp_dir:
+            temp = Path(temp_dir)
+            inputs = ["-i", item["file_path"]]
+            filters = []
+            labels = []
+            for index, caption in enumerate(translated_audio):
+                audio_path = temp / f"speech-{index}.mp3"
+                await Communicate(caption["text"], body.voice, rate=rates[body.style]).save(str(audio_path))
+                inputs += ["-i", str(audio_path)]
+                delay = max(0, round(caption["start"] * 1000))
+                filters.append(f"[{index + 1}:a]adelay={delay}|{delay},volume=1.0[a{index}]")
+                labels.append(f"[a{index}]")
+            filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0,apad=whole_dur={item['duration']},atrim=duration={item['duration']}[dub]")
+            subtitle_file = temp / "translated.ass"
+            style = {**DEFAULT_STYLE, **item.get("style", {})}
+            color = str(style["font_color"]).lstrip("#")
+            ass_color = f"&H00{color[4:6]}{color[2:4]}{color[0:2]}"
+            header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {item.get('width') or 1920}
+PlayResY: {item.get('height') or 1080}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,{style['font_family']},{int(style['font_size'])},{ass_color},&H000000FF,&HCC000000,&H80000000,{-1 if style['bold'] else 0},0,0,0,100,100,0,0,1,2,0,2,40,40,35,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+            def ass_time(seconds):
+                centiseconds = max(0, round(seconds * 100))
+                hours, centiseconds = divmod(centiseconds, 360000)
+                minutes, centiseconds = divmod(centiseconds, 6000)
+                whole, centiseconds = divmod(centiseconds, 100)
+                return f"{hours}:{minutes:02}:{whole:02}.{centiseconds:02}"
+            lines = []
+            for caption in translated_subtitles:
+                text = caption["text"].replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+                lines.append(f"Dialogue: 0,{ass_time(caption['start'])},{ass_time(caption['end'])},Default,,0,0,0,,{text}")
+            subtitle_file.write_text(header + "\n".join(lines) + "\n", encoding="utf-8-sig")
+            filter_path = str(subtitle_file.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+            filters.append(f"[0:v]subtitles=filename='{filter_path}'[video]")
+            cmd = [executable("ffmpeg"), "-nostdin", "-y", *inputs, "-filter_complex", ";".join(filters),
+                   "-map", "[video]", "-map", "[dub]", "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(output)]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=8 * 60 * 60)
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr[-1200:].strip() or "FFmpeg could not render the dubbed video.")
+        safe_name = "".join(char if char.isalnum() or char in "-_ " else "_" for char in item["name"]).strip()[:100] or "captionverse-video"
+        return FileResponse(output, media_type="video/mp4", filename=f"{safe_name}-dubbed.mp4", background=BackgroundTask(output.unlink, missing_ok=True))
+    except subprocess.TimeoutExpired as exc:
+        output.unlink(missing_ok=True)
+        raise HTTPException(504, "Dubbed video rendering timed out.") from exc
+    except HTTPException:
+        output.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        output.unlink(missing_ok=True)
+        raise HTTPException(422, f"Could not create dubbed video: {str(exc)[:800]}") from exc
 
 @app.post("/api/projects/{project_id}/render")
 def render_video(project_id: str):

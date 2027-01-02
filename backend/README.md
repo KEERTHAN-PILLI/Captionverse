@@ -27,6 +27,10 @@ API docs: http://127.0.0.1:8000/docs
 
 Settings live in `backend/.env`: `STORAGE_PATH`, `MAX_UPLOAD_MB`, `WHISPER_MODEL`, `WHISPER_DEVICE`, and `WHISPER_COMPUTE_TYPE`, `WHISPER_CPU_THREADS`, and `WHISPER_BEAM_SIZE`. Data and model files stay local under `storage/` by default.
 
+## Translated dubbing
+
+The editor's **Dub & translate** action creates a rendered MP4 with independently selected English or Telugu subtitles and speech. It uses Edge TTS for speech synthesis and a LibreTranslate-compatible endpoint for translation. Configure `LIBRETRANSLATE_URL` (and `LIBRETRANSLATE_API_KEY` when required) in `backend/.env`, then restart the API. Install the added `edge-tts` dependency with `pip install -r backend\requirements.txt`. Translation needs the configured service and internet access; speech timing follows caption segments, and the export replaces the original audio. Review source captions before rendering because translation and speech pronunciation depend on the configured services and voice.
+
 Run tests from the repository root:
 
 ```powershell

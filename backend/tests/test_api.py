@@ -199,3 +199,74 @@ def test_docx_script_upload_is_extracted_and_aligned(client, video_file):
     assert uploaded.status_code == 200
     assert uploaded.json()["script"].strip() == "Hello world"
     assert uploaded.json()["alignment"]["matched_count"] == 2
+
+
+def test_dubbing_voice_catalog_and_translation_setup_status(client, monkeypatch):
+    monkeypatch.delenv("LIBRETRANSLATE_URL", raising=False)
+    catalog = client.get("/api/dubbing/voices")
+    assert catalog.status_code == 200
+    assert catalog.json()["translation_configured"] is False
+    assert "te-IN-ShrutiNeural" in catalog.json()["voices"]["te"]
+    with pytest.raises(Exception) as exc:
+        api.translate_text("hello", "te")
+    assert getattr(exc.value, "status_code", None) == 503
+
+
+def test_dubbed_render_requires_transcription_before_render(client, video_file):
+    project_id = upload(client, video_file).json()["id"]
+    response = client.post(f"/api/projects/{project_id}/dubbed-render", json={
+        "source_language": "hi", "subtitle_language": "en", "audio_language": "te",
+        "voice": "te-IN-ShrutiNeural", "style": "natural",
+        "captions": [{"start": 0, "end": 1, "text": "Namaste"}],
+    })
+    assert response.status_code == 409
+    assert "Generate captions" in response.json()["detail"]
+
+
+def test_dubbed_render_replaces_audio_and_burns_translated_subtitles(client, video_file, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    class FakeCommunicate:
+        def __init__(self, text, voice, rate):
+            self.text = text
+
+        async def save(self, destination):
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=660:duration=0.5",
+                 "-c:a", "libmp3lame", destination, "-loglevel", "error"], check=True, timeout=20,
+            )
+
+    monkeypatch.setitem(sys.modules, "edge_tts", SimpleNamespace(Communicate=FakeCommunicate))
+    project = upload(client, video_file).json()
+    project_id = project["id"]
+    with api.connect() as db:
+        db.execute("UPDATE projects SET status='completed', captions=? WHERE id=?", ('[{"start":0,"end":1,"text":"Hello"}]', project_id))
+        db.commit()
+    response = client.post(f"/api/projects/{project_id}/dubbed-render", json={
+        "source_language": "hi", "subtitle_language": "en", "audio_language": "te",
+        "voice": "te-IN-ShrutiNeural", "style": "natural",
+        "captions": [{"id":"c1","start":0,"end":1,"text":"\u0ba8\u0bae\u0bb8\u0bcd\u0ba4\u0bc7"}],
+        "subtitle_captions": [{"id":"c1","start":0,"end":1,"text":"Hello"}],
+        "audio_captions": [{"id":"c1","start":0,"end":1,"text":"\u0c28\u0c2e\u0c38\u0c4d\u0c15\u0c3e\u0c30\u0c02"}],
+    })
+    assert response.status_code == 200, response.text
+    assert response.content[4:8] == b"ftyp"
+    dubbed_audio = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+         "-of", "csv=p=0", "pipe:0"], input=response.content, capture_output=True, check=True, timeout=30,
+    ).stdout.decode().strip()
+    assert dubbed_audio == "aac"
+
+
+def test_translation_preview_keeps_subtitles_and_speech_independent(client, video_file, monkeypatch):
+    project_id = upload(client, video_file).json()["id"]
+    monkeypatch.setattr(api, "translate_text", lambda text, target, source: f"{target}:{text}")
+    response = client.post(f"/api/projects/{project_id}/translate-captions", json={
+        "source_language": "hi", "subtitle_language": "en", "audio_language": "te",
+        "captions": [{"id": "line", "start": 0.1, "end": 1.2, "text": "namaste"}],
+    })
+    assert response.status_code == 200
+    assert response.json()["subtitle_captions"][0]["text"] == "en:namaste"
+    assert response.json()["audio_captions"][0]["text"] == "te:namaste"
+    assert response.json()["audio_captions"][0]["start"] == 0.1
